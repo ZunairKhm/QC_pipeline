@@ -117,6 +117,48 @@ def list_fastas(img):
     return [tuple(l.split()) for l in open(cache)]
 
 
+def list_pileups(img):
+    """(unit, ref) for every pileup in an image: every reference TRACS align mapped reads to, including
+    those it wrote no consensus fasta for (cached until the image changes)."""
+    cache, out = _cached(img, ".pileups.tsv", [])
+    if out is not None:
+        with open(cache, "w") as fh:
+            for line in out.splitlines():
+                parts = line.split("/")
+                if len(parts) == 3 and parts[2].endswith("_pileup.txt.gz") and "_ref_" in parts[2]:
+                    ref = parts[2][len(parts[1]) + len("_ref_"): -len("_pileup.txt.gz")]
+                    fh.write(f"{parts[1]}\t{ref}\n")
+    return [tuple(l.split()) for l in open(cache)]
+
+
+def ref_names(img):
+    """reference accession -> species name, from the sourmash hits files in an image (cached)."""
+    import shutil
+    import tempfile
+    os.makedirs(LISTING_DIR, exist_ok=True)
+    cache = os.path.join(LISTING_DIR, cache_key(img) + ".refnames.tsv")
+    if not os.path.exists(cache) or os.path.getmtime(cache) < os.path.getmtime(img):
+        print(f"reading sourmash hits in {img} ...", file=sys.stderr)
+        names = {}
+        tmp = tempfile.mkdtemp(prefix="refnames_", dir=os.environ.get("TMPDIR") or None)
+        try:
+            dest = os.path.join(tmp, "x")
+            subprocess.run([UNSQUASHFS, "-q", "-n", "-d", dest, img, "*/*_sourmash_hits.csv"],
+                           check=True, capture_output=True)
+            for f in glob.glob(os.path.join(dest, "*", "*_sourmash_hits.csv")):
+                with open(f, newline="") as fh:
+                    for r in csv.DictReader(fh):
+                        acc, _, name = r.get("match_name", "").partition(" ")
+                        if acc:
+                            names.setdefault(acc, name.replace("\t", " "))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        with open(cache, "w") as fh:
+            for acc in sorted(names):
+                fh.write(f"{acc}\t{names[acc]}\n")
+    return dict(l.rstrip("\n").split("\t", 1) for l in open(cache) if "\t" in l)
+
+
 def sbatch_cmd(script, n_tasks, run_dir, log_subdir, throttle=40, extra_export=""):
     """The sbatch line to print: run dir exported and logs inside the run dir."""
     run_dir = os.path.realpath(run_dir)

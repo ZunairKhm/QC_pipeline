@@ -153,6 +153,45 @@ submit again until it prints `to run: 0`.
    Make sure the same samples aren't also in cMD under another study name: the same person would then count
    as two people. A run in two sources is an error, but a re-sequenced sample isn't caught.
 3. Start a new run folder (above) with `--reuse-from` the last run.
+4. Rerun `reference_presence.py` (below) to refresh the references x samples table.
+
+## Where each reference was found (references x samples)
+
+`tracs distance` only reports a reference when two samples share it, and only for pairs under its SNP
+cap (`-D`), so the distance tables don't say which references were found in which samples.
+`reference_presence.py` reads that straight from the align output in the images:
+
+```bash
+python3 tracs_post/reference_presence.py --run-dir results/tracs_distance/run-YYYY-MM-DD
+```
+
+It takes a few seconds once the listings are cached (a few minutes the first time after a new image), and
+extracts nothing from the images except the small sourmash hits files (for species names).
+`--run-dir` only supplies the individuals; without it the individual columns are `NA`.
+Output goes to `results/tracs_distance/reference_presence/` (shared across runs, like `.sqfs_listing`):
+
+| file | content |
+|---|---|
+| `presence_matrix.tsv.gz` | references (rows) x samples (columns). 1 = the sample has a consensus fasta for the reference |
+| `usable_matrix.tsv.gz` | **the one to use downstream.** 1 only where frac_called ≥ `--min-called` (default: the run's `min_called`, else 0.5), i.e. the samples the distance and mxsure steps keep. References usable in no sample are left out |
+| `frac_called_matrix.tsv.gz` | same shape. The called share (ACGT) of that consensus; blank = no consensus |
+| `presence_long.tsv.gz` | one row per (sample, reference): individual, source, image, status, length, frac_N, frac_X, frac_called |
+| `reference_summary.tsv` | per reference: species, samples and individuals with a consensus, and with frac_called ≥ `--min-called` (0.5) |
+| `sample_summary.tsv` | per sample: individual, source, image, number of references |
+| `missing_units.tsv` | units in the units files that are in no image (failed or dropped samples, or a lost image) |
+
+- **status** is `consensus` when `<unit>_posterior_counts_ref_<ref>.fasta` exists (one record, header
+  `><unit>_<ref>`; this is what `tracs distance` compares), and `aligned_no_consensus` when only a pileup
+  exists (reads were mapped but TRACS wrote no consensus). The matrices count `consensus` only.
+- **A consensus is not the same as usable coverage.** About 15% of the consensus fastas are entirely N/X
+  (frac_called 0) and another 17% are below 0.5. Use `frac_called_matrix.tsv.gz` or the frac_called column
+  to decide where a reference is really present. `tracs distance` itself has no coverage cut: it reports such
+  pairs with almost no sites compared, and the pipeline drops them later with `min_called`.
+- The coverage columns come from `.base_composition`; if a new image has no table there the script says so
+  and leaves them blank (run `base_composition.py build`/`combine`, then rerun).
+- A unit that is in two images is taken from the first one (36 units as of Dec 2026).
+- Rerun it after adding an image. Listings are cached per image in `.sqfs_listing/`
+  (`*.fastas.tsv`, `*.pileups.tsv`, `*.refnames.tsv`).
 
 ## Outputs (in the run folder)
 
@@ -221,7 +260,8 @@ The legacy folders are read-only history; new runs never write there.
 ## Scratch purge / backup
 
 /scratch purges files that haven't been accessed in a while. When backing up, keep each run folder whole,
-plus `tracs_post/` (in git) and `results/tracs_distance/.sqfs_listing/` (optional, it rebuilds in minutes).
+plus `tracs_post/` (in git) and `results/tracs_distance/.sqfs_listing/` and `reference_presence/` (optional, they rebuild in minutes
+as long as the images and `.base_composition/` exist).
 A run folder holds its own `sample_individual.tsv`, sources and config, so it can be restored and
 extended without the top-level files. The cMD run→individual map can always be regenerated with
 `export_cmd_times.R` + `prepare_run.py`; this was checked to reproduce the original map exactly.
