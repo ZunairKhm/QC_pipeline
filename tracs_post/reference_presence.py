@@ -64,7 +64,7 @@ if args.run_dir:
             individual[u] = inds.pop()
 
 # --- read every image ---------------------------------------------------------------------
-unit_img, unit_source = {}, {}          # first image wins when a unit is in two
+unit_img, unit_source = {}, {}          # image column: the first image a unit is in
 dup_units = defaultdict(list)
 rows = {}                               # (unit, ref) -> [status, length, frac_N, frac_X, frac_called]
 names, no_comp = {}, []
@@ -89,12 +89,14 @@ for s in srcs:
                     comp[(r["unit"], r["reference"])] = [r["length"], r["frac_N"], r["frac_X"], r["frac_called"]]
         else:
             no_comp.append(key)
+        # a unit in two images keeps, per reference, its best copy (the two can differ)
         for u, ref in S.list_pileups(img):
-            if u in mine:
-                rows[(u, ref)] = ["aligned_no_consensus", "", "", "", ""]
+            rows.setdefault((u, ref), ["aligned_no_consensus", "", "", "", ""])
         for u, ref in S.list_fastas(img):
-            if u in mine:
-                rows[(u, ref)] = ["consensus"] + comp.get((u, ref), ["", "", "", ""])
+            new = ["consensus"] + comp.get((u, ref), ["", "", "", ""])
+            old = rows.get((u, ref))
+            if old is None or old[0] != "consensus" or float(new[4] or -1) > float(old[4] or -1):
+                rows[(u, ref)] = new
         for acc, name in S.ref_names(img).items():
             names.setdefault(acc, name)
 
@@ -168,7 +170,7 @@ print(f"usable (frac_called >= {args.min_called:g}): {sum(usable(r) for r in row
       f"sample-reference pairs, {n_usable_refs} references")
 print(f"{len(missing)} units from the units files are in no image -> {out('missing_units.tsv')}")
 if dup_units:
-    print(f"{len(dup_units)} units are in more than one image; the first image was used")
+    print(f"{len(dup_units)} units are in more than one image; the best copy per reference was used")
 if no_comp:
     print(f"WARNING: no base composition table for {', '.join(no_comp)}: coverage columns are empty "
           "for them (run tracs_post/base_composition.py build/combine)")

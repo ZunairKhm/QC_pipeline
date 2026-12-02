@@ -189,9 +189,14 @@ Output goes to `results/tracs_distance/reference_presence/` (shared across runs,
   pairs with almost no sites compared, and the pipeline drops them later with `min_called`.
 - The coverage columns come from `.base_composition`; if a new image has no table there the script says so
   and leaves them blank (run `base_composition.py build`/`combine`, then rerun).
-- A unit that is in two images is taken from the first one (36 units as of Dec 2026).
-- Rerun it after adding an image. Listings are cached per image in `.sqfs_listing/`
-  (`*.fastas.tsv`, `*.pileups.tsv`, `*.refnames.tsv`).
+- A unit that is in two images (36 units as of Dec 2026) gets, per reference, its best copy; the two copies
+  can differ. The `image` column names the first image.
+- **Distances exist for non-usable samples, by design.** The within-individual step compares every sample
+  a person has, with no coverage cut, so `all_distances.tsv.gz` has within-person rows for low-coverage
+  consensuses (often with `sites_considered` 0). `build_per_reference.py` keeps those rows in
+  `per_reference/*.csv` but sets `longitudinal = FALSE`; only `longitudinal = TRUE` rows (both samples
+  ≥ `min_called`) go to mxsure. Between-person rows only ever involve usable samples. To compare with the
+  usable matrix, use the `longitudinal = TRUE` rows.
 
 ## Outputs (in the run folder)
 
