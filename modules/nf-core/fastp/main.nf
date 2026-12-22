@@ -2,10 +2,10 @@ process FASTP {
     tag "$meta.id"
     label 'process_medium'
     publishDir "${params.outdir}/fastp_log", mode: 'copy', pattern: "*.json"
-    //publishDir "${params.outdir}/processed_reads", mode: 'copy', pattern: "*.fastp.fastq.gz" //change this to symlink or comment out if reads are not needed
+    publishDir "${params.outdir}/processed_reads", mode: 'copy', pattern: "*.fastp.fastq.gz", enabled: params.save_trimmed_reads != false //set --save_trimmed_reads false if reads are not needed
 
     conda "${moduleDir}/environment.yml"
-    container "${ workflow.containerEngine == 'singularity' && !task.ext.singularity_pull_docker_container ?
+    container "${ workflow.containerEngine in ['singularity', 'apptainer'] && !task.ext.singularity_pull_docker_container ?
         'https://community-cr-prod.seqera.io/docker/registry/v2/blobs/sha256/52/527b18847a97451091dba07a886b24f17f742a861f9f6c9a6bfb79d4f1f3bf9d/data' :
         'community.wave.seqera.io/library/fastp:1.0.1--c8b87fe62dcc103c' }"
 

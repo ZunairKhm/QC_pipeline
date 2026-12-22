@@ -1,23 +1,30 @@
 # Nextflow pipeline for preprocessing metagenomic reads and running through sylph profile and query. 
-Edit nextflow.config to change work directory, and database locations.
+Pick the cluster with `-profile`: `conf/setonix.config` (Pawsey, pawsey1172) or `conf/spartan.config`
+(UniMelb, punim2582) hold the account, database paths, container engine, modules, work dir, submission
+limits and the resource requests that depend on how each cluster grants cores. Everything else (containers,
+retry rules, tool settings) is shared in `nextflow.config`. `main.nf` stops if no profile is given.
 
 for spartan
 ```bash
 module load Nextflow/x.x.x
 module load GCCcore/x.x.x
 module load Apptainer/x.x.x
-nextflow run main.nf --kingfisher accessions.txt
+nextflow run main.nf -profile spartan --kingfisher accessions.txt
 ```
 
-for pawsey
+for pawsey (submit from QC_pipeline/: database paths are relative to the launch dir)
 ```bash
 module load gcc-native/14.2
 module load pawseyenv/2025.08
 module load nextflow/25.04.6
 module load singularity/4.1.0-slurm
 
-nextflow run main.nf --kingfisher accessions.txt  -resume
+nextflow run main.nf -profile setonix --kingfisher accessions.txt  -resume
 ```
+
+- `--filter_method` defaults to `none`; pass `--filter_method nohuman` (or `deacon`) for host read removal.
+- `--kingfisher` needs run accessions; `utility_scripts/resolve_accessions.py` expands sample (SAMN/SAMEA/SRS...)
+  and experiment (SRX/ERX/DRX) accessions into runs via ENA.
 ## Notes:
 - Many samples are split across multiple runs (in these accession lists, 10,523 runs = 6,160 samples). You still just pass an accession list; the pipeline runs `kingfisher annotate` first, groups runs by `sample_accession`, and merges each sample's runs into one unit. Single-run units skip the merge.
 - A merged unit is named after its first run accession (lowest sorted), so output filenames stay accession-based and the id is stable across `-resume`. `results/metadata/units.tsv` maps each unit to its runs.
@@ -26,7 +33,7 @@ nextflow run main.nf --kingfisher accessions.txt  -resume
 - If some runs of a multi-run unit fail to download, the unit still merges from what arrived. `results/merge_logs/*.merge.tsv` records expected vs merged run counts; grep for PARTIAL to find incomplete units.
 - `results/metadata/` holds the raw `run_metadata.tsv`, the derived `units.tsv` (unit -> runs) and `dropped_runs.tsv`.
 - Nextflow's own options take a SINGLE dash (-resume, -with-report); a double dash makes it a pipeline parameter instead. `--resume` silently does nothing, so every task re-runs - use `-resume`.
-- Primarily set up for pawsey currently but can be modified to work for spartan and other HPCs.s
+- Another HPC needs its own conf/<cluster>.config and an entry in the profiles block of nextflow.config.
 - Publish directories need to be modified in each process (main.nf for deacon and kingfisher, and under modules for fastp, sylph profile, sylph query, and kraken). 
 - Kraken2 can be run optionally with the flag --runkraken2
 - TRACS align (strain-level transmission inference, https://github.com/gtonkinhill/tracs, docs: https://gthlab.au/tracs/#/alignment) can be run optionally with the flag --runtracsalign, aligning to the reference fasta file(s) given by --tracs_refseqs (no sourmash database is used, so alignment is direct to the given reference(s) with no on-the-fly genome downloads).

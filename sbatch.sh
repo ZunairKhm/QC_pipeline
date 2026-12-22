@@ -46,4 +46,4 @@ unset SBATCH_EXPORT
 
 
 # The job command(s):
-nextflow run main.nf --kingfisher accessions.txt  -resume
+nextflow run main.nf -profile setonix --filter_method nohuman --kingfisher accessions.txt  -resume

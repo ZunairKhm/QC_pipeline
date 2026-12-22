@@ -21,7 +21,7 @@ export NXF_HOME=~/scratch_directory/.nextflow
 export SINGULARITY_TMPDIR=/tmp
 unset SBATCH_EXPORT
 
-nextflow run main.nf \
+nextflow run main.nf -profile setonix --filter_method nohuman \
     --kingfisher tests/strain_alt/accessions_ecoli.txt \
     --outdir "$PWD/results/phlame_ecoli_test" \
     --runphlame --phlame_dbs ../databases/phlame/phlame_dbs.tsv \

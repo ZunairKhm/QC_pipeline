@@ -1,11 +1,32 @@
+# Allowlist: ignore everything at the top level, then re-include only the pipeline code.
+# Data, results, runs/, batches*/, containers, accession lists, slurm logs and backups
+# all stay out of git.
+/*
+
+# pipeline
+!/.gitignore
+!/main.nf
+!/nextflow.config
+!/conf/
+!/modules.json
+!/.nf-core.yml
+!/README.md
+!/accessions.txt
+!/sbatch.sh
+!/run_batches.sbatch
+!/modules/
+!/tests/
+!/containers/
+
+# scripts
+!/utility_scripts/
+!/tracs_post/
+
+# never track these, even inside the folders above
+*.bak*
+*.out
+*.log
+__pycache__/
+*.pyc
 .DS_Store
-/.nextflow
-/.nextflow.log*
-/.vscode
-results
-work
-singularity
-data
-.gitignore
-slurm*
-QC_pipeline.code-workspace
+.Rhistory

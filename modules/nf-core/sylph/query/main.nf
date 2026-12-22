@@ -4,7 +4,7 @@ process SYLPH_QUERY {
     publishDir "${params.outdir}/sylph_query", mode: 'copy', pattern: "*.tsv"
 
     conda "${moduleDir}/environment.yml"
-    container "${ workflow.containerEngine == 'singularity' && !task.ext.singularity_pull_docker_container ?
+    container "${ workflow.containerEngine in ['singularity', 'apptainer'] && !task.ext.singularity_pull_docker_container ?
         'https://depot.galaxyproject.org/singularity/sylph:0.7.0--h919a2d8_0' :
         'staphb/sylph:0.8.1' }"
 
