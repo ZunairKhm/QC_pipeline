@@ -12,6 +12,9 @@
     params.runkraken2     = false
     params.runsylphquery  = false
     params.runtracsalign  = false
+    // alternatives to TRACS for strain tracking, both off the same fastp reads
+    params.runstrainphlan = false   // MetaPhlAn profile + StrainPhlAn consensus markers per sample
+    params.runphlame      = false   // PHLAME clade frequencies per sample x species in --phlame_dbs
 
 
     params.filter_method = 'nohuman' // Options: 'deacon' or 'nohuman' or 'none'
@@ -61,6 +64,8 @@
         if (params.runsylphquery) stages << ['sylph_query', sampleIdsFrom('sylph_query_samples.txt')]
         if (params.runkraken2)    stages << ['kraken2', sampleIdsFrom('kraken2_samples.txt')]
         if (params.runtracsalign) stages << ['tracs_align', sampleIdsFrom('tracs_align_samples.txt')]
+        if (params.runstrainphlan) stages << ['strainphlan_markers', sampleIdsFrom('strainphlan_samples.txt')]
+        if (params.runphlame)      stages << ['phlame', sampleIdsFrom('phlame_samples.txt')]
 
         // units are merged from one or more runs, so report that alongside the stage outcomes
         def unitRuns   = unitColumnFrom('unit_runs.txt', 1)
@@ -336,6 +341,55 @@ if (params.runtracsalign) {
     TRACS_ALIGN.out.align_out.view { meta, dir -> "TRACS align: ${meta.id} -> ${dir.name}" }
     TRACS_ALIGN.out.align_out.map { meta, _dir -> meta.id }
         .collectFile(name: 'tracs_align_samples.txt', newLine: true, storeDir: manifestDir())
+}
+
+// ---------------------------------------------------------
+// StrainPhlAn (per-sample half). MetaPhlAn maps the reads to the marker database and keeps
+// the SAM; sample2markers turns that into per-SGB consensus markers. Everything after that
+// (strainphlan trees, pairwise distances) is cohort-level and runs outside the pipeline on
+// results/strainphlan/consensus_markers, the same way tracs distance does for TRACS.
+// ---------------------------------------------------------
+if (params.runstrainphlan) {
+    if (!params.metaphlan_db || !params.metaphlan_index) {
+        error "Please provide --metaphlan_db (database directory) and --metaphlan_index (e.g. mpa_vJan26_CHOCOPhlAnSGB_202605) when using --runstrainphlan"
+    }
+    metaphlan_db_ch = Channel.value(file(params.metaphlan_db, checkIfExists: true))
+
+    METAPHLAN(FASTP.out.reads, metaphlan_db_ch)
+    SAMPLE2MARKERS(METAPHLAN.out.sam, metaphlan_db_ch)
+
+    SAMPLE2MARKERS.out.markers.map { meta, _json -> meta.id }
+        .collectFile(name: 'strainphlan_samples.txt', newLine: true, storeDir: manifestDir())
+}
+
+// ---------------------------------------------------------
+// PHLAME. One species per line of --phlame_dbs (tsv with header: name, reference,
+// classifier). The reads are aligned to that species' reference genome - which has to be
+// the genome the classifier was built against, its SNP positions are coordinates on it -
+// and `phlame classify` reports the frequency of each clade of the classifier's phylogeny.
+// ---------------------------------------------------------
+if (params.runphlame) {
+    if (!params.phlame_dbs) {
+        error "Please provide --phlame_dbs (tsv: name<TAB>reference<TAB>classifier) when using --runphlame"
+    }
+    def phlame_rows = file(params.phlame_dbs, checkIfExists: true)
+        .splitCsv(header: true, sep: '\t')
+    phlame_dbs_ch = Channel.fromList(phlame_rows)
+        .map { row -> tuple(row.name, file(row.reference, checkIfExists: true), file(row.classifier, checkIfExists: true)) }
+
+    PHLAME_INDEX(phlame_dbs_ch)
+
+    PHLAME_ALIGN(FASTP.out.reads.combine(PHLAME_INDEX.out.indexed))
+    PHLAME_CLASSIFY(PHLAME_ALIGN.out.bam)
+
+    // a sample counts as done once every species in --phlame_dbs has an output
+    def n_phlame_dbs = phlame_rows.size()
+    PHLAME_CLASSIFY.out.frequencies
+        .map { meta, _species, _csv -> tuple(meta.id, 1) }
+        .groupTuple()
+        .filter { _id, ones -> ones.size() == n_phlame_dbs }
+        .map { id, _ones -> id }
+        .collectFile(name: 'phlame_samples.txt', newLine: true, storeDir: manifestDir())
 }
 
 
@@ -637,5 +691,155 @@ process MERGE_RUNS {
     printf 'unit_id\\texpected_runs\\tmerged_runs\\tlayout\\tstatus\\n' > ${meta.id}.merge.tsv
     printf '%s\\t%s\\t%s\\t%s\\t%s\\n' "${meta.id}" "${meta.n_runs}" "\$merged" \\
         "\$([ "${meta.single_end}" = "true" ] && echo single || echo paired)" "\$status" >> ${meta.id}.merge.tsv
+    """
+}
+
+// MetaPhlAn against the full marker database. The profile is a by-product here: the point
+// is the SAM of marker alignments, which sample2markers needs and which cannot be
+// regenerated from the profile or the mapout.
+process METAPHLAN {
+    tag "$meta.id"
+    publishDir "${params.outdir}/metaphlan_profile", mode: 'copy', pattern: "*.metaphlan.tsv"
+
+    input:
+    tuple val(meta), path(fq_files)
+    path(metaphlan_db)
+
+    output:
+    tuple val(meta), path("${meta.id}.sam.bz2")      , emit: sam
+    tuple val(meta), path("${meta.id}.metaphlan.tsv"), emit: profile
+
+    script:
+    // mates go in as one comma-separated list: MetaPhlAn maps every read on its own
+    def input_reads = fq_files instanceof List ? fq_files.join(',') : fq_files
+    """
+    # same reason as TRACS_ALIGN: the cores granted follow the memory request, not `cpus`
+    CORES=\$(nproc)
+
+    metaphlan ${input_reads} \\
+        --input_type fastq \\
+        --db_dir ${metaphlan_db} \\
+        -x ${params.metaphlan_index} \\
+        --offline \\
+        --nproc \$CORES \\
+        -s ${meta.id}.sam.bz2 \\
+        --mapout ${meta.id}.mapout.bz2 \\
+        -o ${meta.id}.metaphlan.tsv
+    """
+}
+
+process SAMPLE2MARKERS {
+    tag "$meta.id"
+    publishDir "${params.outdir}/strainphlan/consensus_markers", mode: 'copy'
+
+    input:
+    tuple val(meta), path(sam)
+    path(metaphlan_db)
+
+    output:
+    tuple val(meta), path("${meta.id}.json.bz2"), emit: markers
+
+    script:
+    """
+    CORES=\$(nproc)
+
+    sample2markers.py \\
+        -i ${sam} \\
+        -o . \\
+        -d ${metaphlan_db}/${params.metaphlan_index}.pkl \\
+        -n \$CORES
+    """
+}
+
+process PHLAME_INDEX {
+    tag "$species"
+
+    // one small job that every sample depends on - not worth skipping silently
+    errorStrategy 'terminate'
+
+    input:
+    tuple val(species), path(reference), path(classifier)
+
+    output:
+    tuple val(species), path("ref"), path(classifier), emit: indexed
+
+    script:
+    """
+    # the fasta, its .fai and the bowtie2 index travel together as one directory
+    mkdir ref
+    cp -L ${reference} ref/reference.fasta
+    samtools faidx ref/reference.fasta
+    bowtie2-build -q --threads \$(nproc) ref/reference.fasta ref/reference
+    """
+}
+
+// bowtie2 against one species' reference, then duplicate removal. Kept apart from the
+// classify step because the two want opposite resources: this is a few minutes on many
+// threads, classify is tens of minutes on a single core (measured Dec 2026 on 2-3 Gbp
+// samples with 28-82x E. coli: ~4 min here, 14-27 min in classify, which sat on 16 billed
+// threads using one when both ran as one job).
+process PHLAME_ALIGN {
+    tag "${meta.id}:${species}"
+    publishDir "${params.outdir}/phlame/${species}", mode: 'copy', pattern: "*.flagstat.txt"
+
+    input:
+    tuple val(meta), path(fq_files), val(species), path(ref), path(classifier)
+
+    output:
+    tuple val(meta), val(species), path("${meta.id}.${species}.bam"), path("${meta.id}.${species}.bam.bai"), path(ref), path(classifier), emit: bam
+    tuple val(meta), val(species), path("${meta.id}.${species}.flagstat.txt"), emit: flagstat
+
+    script:
+    def fq    = fq_files instanceof List ? fq_files : [fq_files]
+    // bowtie2 settings and duplicate removal are the ones in PHLAME's own
+    // snakemake_classify workflow
+    def reads = fq.size() == 2 ? "-X 2000 --no-mixed --dovetail -1 ${fq[0]} -2 ${fq[1]}" : "-U ${fq[0]}"
+    def out   = "${meta.id}.${species}"
+    """
+    set -o pipefail
+    CORES=\$(nproc)
+
+    # --no-unal: nearly all of a gut metagenome does not belong to this one species, and
+    # writing those reads out would make the sort several times the work of the alignment.
+    # markdup needs mate tags from fixmate, which in turn needs name-grouped input - bowtie2
+    # output already is, so it is piped straight through.
+    bowtie2 -p \$CORES --no-unal -x ${ref}/reference ${reads} 2> ${out}.bowtie2.log \\
+        | samtools fixmate -m -u - - \\
+        | samtools sort -@ 4 -m 512M -u - \\
+        | samtools markdup -r -@ 4 - ${out}.bam
+    samtools index ${out}.bam
+    samtools flagstat ${out}.bam > ${out}.flagstat.txt
+    cat ${out}.bowtie2.log
+    """
+}
+
+process PHLAME_CLASSIFY {
+    tag "${meta.id}:${species}"
+    publishDir "${params.outdir}/phlame/${species}", mode: 'copy', pattern: "*.{csv,data}"
+
+    input:
+    tuple val(meta), val(species), path(bam), path(bai), path(ref), path(classifier)
+
+    output:
+    tuple val(meta), val(species), path("${meta.id}.${species}_frequencies.csv"), emit: frequencies
+    tuple val(meta), val(species), path("${meta.id}.${species}_fitinfo.data")   , emit: data
+
+    script:
+    def out = "${meta.id}.${species}"
+    // thresholds are the ones in PHLAME's own snakemake_classify workflow
+    // seeded so a rerun reproduces the result; the attempt number is the seed so that a retry
+    // after a sampler crash (see nextflow.config) does not repeat the same draw
+    """
+    export MPLCONFIGDIR="\$PWD/.mplconfig"
+
+    phlame classify \\
+        -i ${bam} \\
+        -c ${classifier} \\
+        -r ${ref}/reference.fasta \\
+        -m bayesian \\
+        --max_pi 0.35 --min_prob 0.5 --min_snps 10 \\
+        --seed ${task.attempt} \\
+        -o ${out}_frequencies.csv \\
+        -p ${out}_fitinfo.data
     """
 }
