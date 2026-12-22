@@ -14,7 +14,7 @@
     params.runtracsalign  = false
 
 
-    params.filter_method = 'nohuman' // Options: 'deacon' or 'nohuman' or 'none'
+    params.filter_method = 'none' // Options: 'deacon' or 'nohuman' or 'none'
 
     // Set --run_label when running batches into a shared --outdir, so each batch writes its
     // own manifest instead of overwriting (and wiping) the previous batch's.
@@ -91,6 +91,17 @@
     }
 
     workflow {
+
+        // A missing database only surfaces when its task fails, and errorStrategy 'ignore'
+        // would then skip every sample after its reads were already downloaded - check first.
+        def required_dbs = [sylph_95_db: params.sylph_95_db]
+        if (params.runsylphquery) required_dbs.sylph_99_db    = params.sylph_99_db
+        if (params.runkraken2)    required_dbs.kraken2_db     = params.kraken2_db
+        if (params.runtracsalign) required_dbs.tracs_refseqs  = params.tracs_refseqs
+        if (params.runtracsalign) required_dbs.tracs_database = params.tracs_database
+        required_dbs.each { name, path ->
+            if (!path || !file(path).exists()) error "--${name} not found: ${path}"
+        }
 
         // Clear last run's stage files: collectFile writes nothing for a stage that produced
         // no output, so stale files would otherwise be read back as false PASSes.
@@ -333,7 +344,7 @@ if (params.runtracsalign) {
 
     TRACS_ALIGN(tracs_sized_ch, tracs_refseqs_ch, tracs_database_ch)
 
-    TRACS_ALIGN.out.align_out.view { meta, dir -> "TRACS align: ${meta.id} -> ${dir.name}" }
+    TRACS_ALIGN.out.align_out.view { meta, out -> "TRACS align: ${meta.id} -> ${out.name}" }
     TRACS_ALIGN.out.align_out.map { meta, _dir -> meta.id }
         .collectFile(name: 'tracs_align_samples.txt', newLine: true, storeDir: manifestDir())
 }
@@ -511,7 +522,9 @@ PY
 
 process TRACS_ALIGN {
     tag "$meta.id"
-    publishDir "${params.outdir}/tracs_align", mode: 'copy'
+    // one tar per sample instead of ~3 files per reference, for the project file quota
+    publishDir "${params.outdir}/tracs_align", mode: 'copy',
+        pattern: params.tracs_tar ? "${meta.id}.tracs.tar" : "${meta.id}"
 
     input:
     tuple val(meta), path(fq_files), path(gather_csv), val(refcount), val(work_units)
@@ -519,7 +532,10 @@ process TRACS_ALIGN {
     path(tracs_database)
 
     output:
-    tuple val(meta), path("${meta.id}"), emit: align_out
+    // The task runs in node-local /tmp (scratch = '/tmp'), and every declared output is copied
+    // back to the scratch work dir. Declaring both the dir and its tar put each sample's tracs
+    // output on scratch twice (~460-580GB extra per metalog batch), so only one is declared.
+    tuple val(meta), path(params.tracs_tar ? "${meta.id}.tracs.tar" : "${meta.id}"), emit: align_out
 
     script:
     def input_reads = fq_files instanceof List ? fq_files.join(' ') : fq_files
@@ -528,13 +544,9 @@ process TRACS_ALIGN {
     export MPLCONFIGDIR="\$PWD/.mplconfig"
     export XDG_CACHE_HOME="\$PWD/.cache"
 
-    # Pawsey grants cpus in proportion to the memory request, not the literal `cpus`
-    # directive - a 20GB request here is billed ~24 cores regardless of what's asked for.
-    # \$task.cpus only ever bakes in the literal directive (verified empirically: it stays
-    # at the requested value even when slurm inflates the real grant), and Nextflow's own
-    # singularity wrapper strips SLURM_CPUS_PER_TASK from the container's environment
-    # (it runs `env - PATH=... singularity exec ...`) - so neither reflects the true grant.
-    # nproc reads the cgroup CPU affinity directly, which is unaffected by either problem.
+    # nproc reads the cgroup CPU affinity, i.e. the real grant. On Spartan that equals
+    # task.cpus; on Pawsey it did not (cpus were granted in proportion to memory, and the
+    # container wrapper strips SLURM_CPUS_PER_TASK), so it is kept as the portable source.
     CORES=\$(nproc)
 
     # TRACS_GATHER already ran the gather (fastgather) on these reads, so its csv is handed
@@ -571,6 +583,8 @@ process TRACS_ALIGN {
         -o ${meta.id} \\
         -p ${meta.id} \\
         -t \$CORES
+
+    ${params.tracs_tar ? "tar -cf ${meta.id}.tracs.tar ${meta.id}" : ''}
     """
 }
 
